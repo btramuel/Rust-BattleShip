@@ -2,14 +2,14 @@
 
 **Team Watch Dogs**
 
-| Name | Student ID | Section | Files owned |
-| --- | --- | --- | --- |
-| Brian Tramuel | ITCS 5102 | `main.rs`, `game.rs`, `demo.rs`, `net/mod.rs`, README |
-| Rebecca Carpenter | ITCS 5102 | `stats.rs`, `web/` |
+| Name | Section | Files owned |
+| --- | --- | --- |
+| Brian Tramuel | ITCS 5102 | `main.rs`, `game.rs`, `demo.rs`, `net/mod.rs`, `net/client.rs`, README |
+| Rebecca Carpenter | ITCS 5102 | `net/server.rs`, `net/mod.rs`, `web/` |
 | Lee Tropezado | ITCS 4102 | `parse.rs`, `ai.rs` |
 | Mason Paccadolmi | ITCS 4102 | `board.rs`, `net/server.rs` |
 
-Language: **Rust** , with HTML, CSS and JavaScript for the browser client.
+Language: **Rust**, with HTML, CSS and JavaScript for the browser client.
 
 Two player Battleship. It plays locally in the terminal, against a computer
 opponent, and online between two machines over WebSocket, with the server
@@ -28,9 +28,9 @@ cargo run -- bench 10            # experiment 2: ten simultaneous matches, round
 cargo run -- fuzz                # experiment 3: malformed input at the parser and the server
 ```
 
-For a terminal game, enter two names, place five ships each, a starting square
-such as `B7`, then `h` or `v`, or type `random`, then take turns firing.
-Columns are A–J and rows are 1–10.
+For a terminal game, enter two names, then place five ships each: a starting
+square such as `B7`, then `h` or `v`. Columns are A–J and rows are 1–10.
+Against the computer, you're offered `self` or `random` for your own fleet.
 
 For a networked game, start the server, then open `src/web/index.html` in a
 browser on each machine and enter a name. The first two players to join are
@@ -40,7 +40,7 @@ paired into a match. Fleets are placed randomly for networked games.
 
 | # | Use case | Status | Where |
 | --- | --- | --- | --- |
-| 1 | Ship placement, manual or random, rejecting overlaps and out-of-bounds ships | Complete | `board.rs`, `main.rs` |
+| 1 | Ship placement, manual in the two-player game and random against the computer and in networked matches, rejecting overlaps and out-of-bounds ships | Complete | `board.rs`, `main.rs` |
 | 2 | Firing, returning hit, miss, sunk, or already fired | Complete | `board.rs` |
 | 3 | Turn order and win detection | Complete | `main.rs`, `game.rs` |
 | 4 | Play against the computer, hunting around a hit | Complete | `ai.rs`, `main.rs` |
@@ -56,6 +56,55 @@ in `game.rs`, that player's own fleet in full, and the opponent's waters drawn
 with the ships hidden. What crosses the network is a grid of dots, hit markers
 and miss markers. An un hit ship square is never in the message, so there is
 nothing to find by inspecting the traffic.
+
+## Experiments
+
+Three experiments, each runnable from the project itself. Experiments 2 and 3
+need a server running (`cargo run -- server`) in another terminal.
+
+| # | What it measures | Command |
+| --- | --- | --- |
+| 1 | Is the computer opponent better than guessing? | `cargo test experiment_1 -- --nocapture` |
+| 2 | How many simultaneous matches before players feel it? | `cargo run -- bench 25` |
+| 3 | Can bad input take any part of it down? | `cargo run -- fuzz` |
+
+**1. The computer opponent.** 1,000 complete games with each strategy. Pure
+random averaged 95.5 shots to sink the fleet, hunt and target averaged 69.0, a
+saving of 26.6 shots per game. Both share a worst case of 100, since hunting the
+last square of a two square ship can always go badly.
+
+**2. Concurrency.** Two scripted clients per match, timing every shot from send
+to result.
+
+| Matches | Clients | Moves timed | Median | 95th pct | Slowest | Failed |
+| --- | --- | --- | --- | --- | --- | --- |
+| 1 | 2 | 199 | 74 µs | 96 µs | 135 µs | 0 |
+| 5 | 10 | 779 | 122 µs | 271 µs | 1,639 µs | 0 |
+| 10 | 20 | 1,745 | 269 µs | 383 µs | 520 µs | 0 |
+| 25 | 50 | 4,096 | 670 µs | 979 µs | 50,693 µs | 0 |
+
+Twenty five times the load costs about nine times the median round trip, and no
+client failed at any level. The cost shows up in the tail rather than the
+median — fifty threads competing for one processor produce occasional long
+scheduling delays, not dropped connections.
+
+This experiment also found a bug. Running matches concurrently lost match
+history records: 100 matches saved only 92, and only 2 of the 8 losses printed
+an error. Two threads were doing read-modify-write on `history.json` with the
+same temp filename. Serialising the saves with a mutex fixed it — 220
+concurrent matches now save 220 records. Rust's ownership rules prevented every
+unsafe sharing of game state in the server, but the borrow checker reasons about
+memory, and a file is not memory.
+
+**3. Input robustness.** 4,030 malformed inputs to the parser: 30 hand-written
+cases with the expected error recorded, and 4,000 random strings built from a
+pool of letters past J, digits, punctuation, control characters and non-ASCII
+including emoji. Zero crashes, zero wrong error variants, zero coordinates off
+the board. Across the socket, 12 malformed frames were all rejected with the
+correct error, the connection never dropped, and a fresh match started and
+finished afterwards.
+
+Across every run of experiments 2 and 3, zero ship positions leaked.
 
 ## File layout
 
@@ -140,6 +189,6 @@ threading is the Rust standard library and our own code.
 
 ## Build status
 
-`cargo build` completes with no errors. Two dead code warnings remain, for
-`Match::winner` and the two name fields on `Match`, which the networked server
-tracks separately.
+`cargo build` completes with no errors. Three dead code warnings remain, for
+`Match::winner`, the two name fields on `Match`, and `MatchStats::name`, all of
+which the networked server tracks separately.
